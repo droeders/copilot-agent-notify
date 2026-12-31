@@ -121,6 +121,7 @@ namespace CopilotSessions
         private DateTime lastUpdate = DateTime.UtcNow;
         private volatile bool closed;
         private bool applying;
+        private bool jumping;
         private readonly string preferencesPath;
         private readonly string forgottenPath;
         private readonly ISessionNotifier notifier;
@@ -198,6 +199,53 @@ namespace CopilotSessions
             };
             ((Button)Window.FindName("MarkAllRead")).Click += delegate { MarkAllRead(); };
             ((Button)Window.FindName("Forget")).Click += delegate { ForgetSelected(); };
+            ((Button)Window.FindName("JumpToTerminal")).Click += delegate
+            {
+                var row = Grid.SelectedItem as SessionRow;
+                if (row == null) return;
+                if (jumping)
+                {
+                    ShowFeedback("Still looking for the terminal...");
+                    return;
+                }
+                // Sessions sharing a title, including forgotten ones, share a terminal caption.
+                if (latestSnapshot.rows.Count(session => session.title == row.Title) != 1)
+                {
+                    ShowFeedback("Another session has the same title, so its terminal cannot be identified.");
+                    return;
+                }
+                jumping = true;
+                string key = row.Key, title = row.Title;
+                // A jump is dropped if the gadget closes or the selection changes before it completes.
+                Func<bool> current = delegate
+                {
+                    var selected = Grid.SelectedItem as SessionRow;
+                    return !closed && selected != null && selected.Key == key;
+                };
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    string message;
+                    try
+                    {
+                        message = TerminalJump.Jump(title, window =>
+                        {
+                            object activated = Window.Dispatcher.Invoke(new Func<bool>(() =>
+                                !current() || TerminalJump.Activate(window)));
+                            return !(activated is bool) || (bool)activated;
+                        });
+                    }
+                    catch (Exception)
+                    {
+                        message = TerminalJump.Unreadable;
+                    }
+                    if (closed || Window.Dispatcher.HasShutdownStarted) return;
+                    Window.Dispatcher.BeginInvoke(new Action(delegate
+                    {
+                        jumping = false;
+                        if (current()) ShowFeedback(message);
+                    }));
+                });
+            };
             ((Button)Window.FindName("CopySessionId")).Click += delegate
             {
                 var row = Grid.SelectedItem as SessionRow;
@@ -810,6 +858,7 @@ namespace CopilotSessions
                 row.Id + "  \u00B7  PID " + row.Pid + "  \u00B7  " + row.Cwd);
             Text("Detail", detail);
             Element("Detail").ToolTip = detail;
+            ((Button)Window.FindName("JumpToTerminal")).IsEnabled = row != null;
             ((Button)Window.FindName("CopySessionId")).IsEnabled = row != null;
             ((Button)Window.FindName("Forget")).IsEnabled = row != null && row.CanForget;
             Element("Forget").ToolTip = row != null && !row.CanForget

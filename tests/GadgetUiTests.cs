@@ -46,6 +46,25 @@ public static class GadgetUiTests
         Dispatcher.PushFrame(frame);
     }
 
+    // UI Automation clients must not block the thread that owns the providers they query.
+    private static T OffThread<T>(Func<T> work)
+    {
+        T result = default(T);
+        Exception error = null;
+        var done = new System.Threading.ManualResetEvent(false);
+        System.Threading.ThreadPool.QueueUserWorkItem(delegate
+        {
+            try { result = work(); }
+            catch (Exception e) { error = e; }
+            done.Set();
+        });
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!done.WaitOne(10) && DateTime.UtcNow < deadline) Pump();
+        Check(done.WaitOne(0), "UI Automation search timed out");
+        if (error != null) throw error;
+        return result;
+    }
+
     private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
     {
         for (int index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
@@ -120,6 +139,28 @@ public static class GadgetUiTests
     private static extern bool GetKeyboardState([Out] byte[] state);
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SetKeyboardState(byte[] state);
+
+    private delegate IntPtr WindowProcedure(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+    private static readonly WindowProcedure DefaultProcedure = DefWindowProc;
+    private static bool terminalClassRegistered;
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct NativeWindowClass
+    {
+        public uint Style;
+        public WindowProcedure Procedure;
+        public int ClassExtra, WindowExtra;
+        public IntPtr Instance, Icon, Cursor, Background;
+        public string Menu, Name;
+    }
+    [DllImport("user32.dll", EntryPoint = "RegisterClassW", CharSet = CharSet.Unicode)]
+    private static extern ushort RegisterClass(ref NativeWindowClass windowClass);
+    [DllImport("user32.dll", EntryPoint = "CreateWindowExW", CharSet = CharSet.Unicode)]
+    private static extern IntPtr CreateWindowEx(uint extendedStyle, string className, string caption, uint style,
+        int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr parameter);
+    [DllImport("user32.dll", EntryPoint = "DefWindowProcW")]
+    private static extern IntPtr DefWindowProc(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")]
+    private static extern bool DestroyWindow(IntPtr window);
 
     private sealed class BackdropNative : IBackdropNative
     {
@@ -1801,6 +1842,109 @@ public static class GadgetUiTests
         Console.WriteLine("Column reordering: native header dragging, persistence, layouts, toggles, sorting and save rollback passed.");
     }
 
+    private static void TestJumpToTerminal(SessionWindow app)
+    {
+        var jump = (Button)app.Window.FindName("JumpToTerminal");
+        var detail = (TextBlock)app.Window.FindName("Detail");
+        string title = "Synthetic jump " + Guid.NewGuid().ToString("N");
+        string caption = title + " - GitHub Copilot";
+        var sample = Sample();
+        sample.rows[0].title = title;
+        app.Apply(sample);
+        app.Grid.SelectedItem = app.Rows.Single(row => row.Id == sample.rows[0].id);
+        Check(jump.IsEnabled, "Jump is disabled for a selected session");
+        jump.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        jump.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(detail.Text.StartsWith("Still looking for the terminal"), "A pending jump was not reported: " + detail.Text);
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (detail.Text != TerminalJump.NoMatch && DateTime.UtcNow < deadline) Pump();
+        Check(detail.Text == TerminalJump.NoMatch, "A missing terminal was not reported: " + detail.Text);
+
+        // A completion for a row that is no longer selected is dropped.
+        jump.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        app.Grid.SelectedItem = app.Rows.Single(row => row.Id == sample.rows[2].id);
+        string other = detail.Text;
+        deadline = DateTime.UtcNow.AddSeconds(3);
+        while (DateTime.UtcNow < deadline) Pump();
+        Check(detail.Text == other, "A stale jump changed the footer: " + detail.Text);
+
+        IntPtr first = CreateTerminalWindow(caption), second = IntPtr.Zero, tabbed = IntPtr.Zero;
+        HwndSource tabs = null;
+        IntPtr activated = IntPtr.Zero;
+        Func<IntPtr, bool> accept = window => { activated = window; return true; };
+        try
+        {
+            var found = OffThread(() => TerminalJump.Find(title));
+            Check(found != null && found.Window == first && found.Tab == null,
+                  "Jump did not find the uniquely titled terminal");
+            Check(OffThread(() => TerminalJump.Find(title.Substring(0, 20))) == null, "Jump accepted a partial title");
+            sample.rows[1].title = title;
+            app.Apply(sample);
+            app.Grid.SelectedItem = app.Rows.Single(row => row.Id == sample.rows[0].id);
+            jump.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(detail.Text.StartsWith("Another session has the same title"),
+                  "Duplicate session titles did not block Jump: " + detail.Text);
+            second = CreateTerminalWindow(caption);
+            Check(OffThread(() => TerminalJump.Find(title)) == null, "Jump accepted a duplicate terminal caption");
+            DestroyWindow(first);
+            DestroyWindow(second);
+            first = second = IntPtr.Zero;
+
+            // The window caption names another tab; the session's tab is in the background.
+            tabbed = CreateTerminalWindow("Other tab - GitHub Copilot", true);
+            var items = new TabControl();
+            items.Items.Add(new TabItem { Header = "Other tab - GitHub Copilot" });
+            items.Items.Add(new TabItem { Header = caption });
+            items.SelectedIndex = 0;
+            tabs = new HwndSource(new HwndSourceParameters("Synthetic tabs")
+            {
+                ParentWindow = tabbed, WindowStyle = 0x50000000, Width = 300, Height = 100
+            });
+            tabs.RootVisual = items;
+            Pump();
+            Check(OffThread(() => TerminalJump.Jump(title, accept)) == null && activated == tabbed,
+                  "Jump did not switch to the window with the session's background tab");
+            Pump();
+            Check(items.SelectedIndex == 1, "Jump did not select the session's tab");
+            items.SelectedIndex = 0;
+            Check(OffThread(() => TerminalJump.Jump(title, window => false)) == TerminalJump.Refused,
+                  "A refused switch was not reported");
+            activated = IntPtr.Zero;
+            Check(OffThread(() => TerminalJump.Jump(title.Substring(0, 20), accept)) == TerminalJump.NoMatch &&
+                  activated == IntPtr.Zero, "Jump switched for a partial tab name");
+            first = CreateTerminalWindow(caption);
+            Check(OffThread(() => TerminalJump.Jump(title, accept)) == TerminalJump.NoMatch && activated == IntPtr.Zero,
+                  "Jump accepted a tab duplicated by a caption");
+        }
+        finally
+        {
+            if (tabs != null) tabs.Dispose();
+            foreach (IntPtr window in new[] { first, second, tabbed })
+                if (window != IntPtr.Zero) DestroyWindow(window);
+        }
+        app.Grid.SelectedItem = null;
+        Check(!jump.IsEnabled, "Jump is enabled without a selection");
+        app.Apply(Sample());
+    }
+    // A native window registered under Windows Terminal's class name. UI Automation exposes child
+    // content only for visible windows, so tab hosts are shown off-screen without activation.
+    private static IntPtr CreateTerminalWindow(string caption, bool visible = false)
+    {
+        if (!terminalClassRegistered)
+        {
+            var terminalClass = new NativeWindowClass { Procedure = DefaultProcedure, Name = TerminalJump.WindowClass };
+            Check(RegisterClass(ref terminalClass) != 0, "Could not register the synthetic terminal class");
+            terminalClassRegistered = true;
+        }
+        IntPtr window = visible
+            ? CreateWindowEx(0x08000080, TerminalJump.WindowClass, caption, 0x90000000, -10000, -10000, 300, 100,
+                             IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero)
+            : CreateWindowEx(0, TerminalJump.WindowClass, caption, 0, 0, 0, 0, 0,
+                             IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        Check(window != IntPtr.Zero, "Could not create a synthetic terminal window");
+        return window;
+    }
+
     private static void TestCopySessionId(SessionWindow app)
     {
         var copy = (Button)app.Window.FindName("CopySessionId");
@@ -1939,6 +2083,7 @@ public static class GadgetUiTests
             Check(!app.Window.Topmost, "Unpin did not clear topmost");
             Check(((TextBlock)app.Window.FindName("Detail")).Text.Contains(selected.Id), "Missing selection details");
             TestCopySessionId(app);
+            TestJumpToTerminal(app);
             app.Apply(new Snapshot { rows = new SessionData[0], errors = new[] { "Collector unavailable" } });
             Check(app.Grid.Items.Count == 0, "Closed sessions remain visible");
             Check(((FrameworkElement)app.Window.FindName("ErrorPanel")).Visibility == Visibility.Visible,

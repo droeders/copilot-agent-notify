@@ -146,6 +146,7 @@ outlives its tool invocation may still be missed.
 | Select a row | View its details and mark its completion read |
 | **Mark all read** | Clear unread completion badges |
 | **Forget** | Hide the selected session until new conversation activity |
+| Jump icon | Select the session's Windows Terminal tab and switch to its window |
 | Copy icon | Copy the selected session's full ID, for example for `/resume` |
 
 Column order is saved automatically and shared by the comfortable and compact
@@ -201,6 +202,8 @@ The gadget reads local session transcripts and process metadata to infer
 activity. It does not modify transcripts, run Copilot tasks, or upload session
 data. There is no gadget telemetry, HTTP server, or network service.
 Windows and WSL collectors communicate through local process pipes.
+Jump to terminal reads Windows Terminal window titles and tab names only when
+clicked.
 
 **Session titles, IDs, and working-directory paths appear in the window and
 notifications.** Local caches contain identifiers and activity fingerprints,

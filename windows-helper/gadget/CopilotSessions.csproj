@@ -25,6 +25,8 @@
     <Reference Include="WindowsBase" />
     <Reference Include="PresentationCore" />
     <Reference Include="PresentationFramework" />
+    <Reference Include="UIAutomationClient" />
+    <Reference Include="UIAutomationTypes" />
     <Compile Include="*.cs" />
     <EmbeddedResource Include="SessionWindow.xaml">
       <LogicalName>SessionWindow.xaml</LogicalName>

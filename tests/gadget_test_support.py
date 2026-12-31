@@ -45,7 +45,7 @@ def compiler_command(output, extra_sources=(), main=None):
     framework = Path(os.environ["WINDIR"]) / "Microsoft.NET" / "Framework64" / "v4.0.30319"
     references = [framework / "WPF" / (name + ".dll") for name in (
         "PresentationFramework", "PresentationCore", "WindowsBase",
-        "UIAutomationProvider", "UIAutomationTypes")]
+        "UIAutomationClient", "UIAutomationProvider", "UIAutomationTypes")]
     references += [framework / "System.Xaml.dll", framework / "System.Web.Extensions.dll"]
     command = [str(framework / "csc.exe"), "/nologo", "/optimize+",
                "/target:" + ("exe" if extra_sources else "winexe"), "/out:" + str(output),

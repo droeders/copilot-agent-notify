@@ -255,6 +255,25 @@ status is unknown, so an incomplete replay cannot establish an incorrect baselin
 To restore all dismissed rows manually, close the gadget, remove only this
 dismissal file, and reopen it. Configuration and layout files are separate.
 
+### Jump to a session's terminal
+
+Select a row and click the jump icon, left of the copy icon (available in both
+layouts), to select that session's Windows Terminal tab and switch to its window.
+Windows usually switches virtual desktops when that window is on another one.
+Current Copilot CLI versions title the terminal `<session title> - GitHub
+Copilot`; when you click, the gadget reads Windows Terminal tab names locally
+through UI Automation, including unselected tabs, and acts only when exactly one
+tab in all Windows Terminal windows has that name and no other monitored or
+forgotten session shares the title. Windows on another virtual desktop expose no
+tabs, so a session there is found only when its tab is the window's selected tab,
+through the window title.
+
+A tab is named after its focused pane, so a session in an unfocused split pane is
+not found. A renamed tab, `suppressApplicationTitle`, another terminal host, or a
+title longer than the gadget shows can prevent a match. The footer reports when
+no single tab matches, tabs cannot be read, or Windows refuses the switch, and
+asks you to wait if you click again while a search is in progress.
+
 ### Copy a session ID
 
 Select a row and click the copy icon beside **Forget** (available in both layouts)
