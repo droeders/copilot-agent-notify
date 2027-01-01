@@ -261,12 +261,24 @@ Select a row and click the jump icon, left of the copy icon (available in both
 layouts), to select that session's Windows Terminal tab and switch to its window.
 Windows usually switches virtual desktops when that window is on another one.
 Current Copilot CLI versions title the terminal `<session title> - GitHub
-Copilot`; when you click, the gadget reads Windows Terminal tab names locally
-through UI Automation, including unselected tabs, and acts only when exactly one
-tab in all Windows Terminal windows has that name and no other monitored or
-forgotten session shares the title. Windows on another virtual desktop expose no
-tabs, so a session there is found only when its tab is the window's selected tab,
-through the window title.
+Copilot`. When you click, the gadget reads Windows Terminal tab names locally
+through UI Automation, including unselected tabs. If another monitored or
+forgotten session shares the title, Jump does nothing.
+
+For a Windows session, the gadget first starts a short-lived copy of itself that
+attaches to the session's console to find the Windows Terminal window hosting it,
+even on another virtual desktop. The copy acts only for a running `copilot` or
+`node` process whose creation time exactly matches the collector's record, so a
+reused process ID or missing identity falls back to title matching. The gadget
+then selects the one tab in that window with the session's name. A window on
+another virtual desktop shows its tabs only after the switch. If no single tab
+there matches, the window is still shown and the footer asks you to select the
+tab.
+
+For WSL sessions, or when the helper cannot identify a Windows Terminal window,
+Jump requires a unique title match across all Windows Terminal windows. For a
+window that exposes no tabs, as on another virtual desktop, Jump checks its
+window title instead. That title follows the selected tab.
 
 A tab is named after its focused pane, so a session in an unfocused split pane is
 not found. A renamed tab, `suppressApplicationTitle`, another terminal host, or a

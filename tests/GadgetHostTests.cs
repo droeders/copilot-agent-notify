@@ -59,6 +59,14 @@ public static class GadgetHostTests
         Check(parsed.Sessions[0].State == SessionStatus.Done, "enum status");
         Check(parsed.Sessions[0].activity_revision == "exact:001", "revision changed");
         Check(parsed.Sessions[0].latest_activity == "", "old collector activity compatibility");
+        Check(parsed.Sessions[0].process_start_filetime == null, "old collector identity compatibility");
+        string withIdentity = Valid.Replace("\"pid\":42", "\"process_start_filetime\":\"134225123456789012\",\"pid\":42");
+        Check(SnapshotProtocol.ParseCollector(withIdentity).Sessions[0].process_start_filetime == "134225123456789012",
+              "process creation time lost precision in collector protocol");
+        Reject(() => SnapshotProtocol.ParseCollector(withIdentity.Replace("\"134225123456789012\"", "134225123456789012")),
+               "numeric process creation time");
+        Reject(() => SnapshotProtocol.ParseCollector(withIdentity.Replace("134225123456789012", "0")),
+               "zero process creation time");
         string withActivity = Valid.Replace("\"pid\":42", "\"latest_activity\":\"Checking synthetic tests\",\"pid\":42");
         Check(SnapshotProtocol.ParseCollector(withActivity).Sessions[0].latest_activity == "Checking synthetic tests",
               "activity lost in collector protocol");

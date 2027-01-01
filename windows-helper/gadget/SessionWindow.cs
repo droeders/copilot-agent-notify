@@ -47,6 +47,7 @@ namespace CopilotSessions
         public bool CanForget { get { return ActivityRevision != null && Status != "Loading" && Status != "Unknown"; } }
         public string StatusLabel { get { return Status == "Done" && Unread ? "Done \u00B7 New" : Status; } }
         public int Pid { get { return data.pid; } }
+        internal string ProcessStartFileTime { get { return data.process_start_filetime; } }
         public int StatusRank
         {
             get
@@ -216,22 +217,25 @@ namespace CopilotSessions
                 }
                 jumping = true;
                 string key = row.Key, title = row.Title;
+                int pid = row.Source == "Windows" ? row.Pid : 0;
+                string startFileTime = pid > 0 ? row.ProcessStartFileTime : null;
                 // A jump is dropped if the gadget closes or the selection changes before it completes.
                 Func<bool> current = delegate
                 {
                     var selected = Grid.SelectedItem as SessionRow;
-                    return !closed && selected != null && selected.Key == key;
+                    return !closed && selected != null && selected.Key == key &&
+                        (pid == 0 || (selected.Pid == pid && selected.ProcessStartFileTime == startFileTime));
                 };
                 ThreadPool.QueueUserWorkItem(delegate
                 {
                     string message;
                     try
                     {
-                        message = TerminalJump.Jump(title, window =>
+                        message = TerminalJump.Jump(title, pid, startFileTime, window =>
                         {
                             object activated = Window.Dispatcher.Invoke(new Func<bool>(() =>
-                                !current() || TerminalJump.Activate(window)));
-                            return !(activated is bool) || (bool)activated;
+                                current() && TerminalJump.Activate(window)));
+                            return activated is bool && (bool)activated;
                         });
                     }
                     catch (Exception)
@@ -958,6 +962,7 @@ namespace CopilotSessions
         [STAThread]
         public static int Main(string[] args)
         {
+            if (args.Length > 0 && args[0] == TerminalJump.OwnerArgument) return TerminalJump.ConsoleOwnerMain(args);
             return GadgetApplication.Run(args);
         }
     }

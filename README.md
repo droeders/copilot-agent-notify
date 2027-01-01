@@ -202,8 +202,9 @@ The gadget reads local session transcripts and process metadata to infer
 activity. It does not modify transcripts, run Copilot tasks, or upload session
 data. There is no gadget telemetry, HTTP server, or network service.
 Windows and WSL collectors communicate through local process pipes.
-Jump to terminal reads Windows Terminal window titles and tab names only when
-clicked.
+Jump to terminal reads Windows Terminal window titles and tab names, and briefly
+attaches a helper process to the selected Windows session's console to find its
+window, only when clicked.
 
 **Session titles, IDs, and working-directory paths appear in the window and
 notifications.** Local caches contain identifiers and activity fingerprints,

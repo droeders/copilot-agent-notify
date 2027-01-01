@@ -65,6 +65,15 @@ class ScannerTests(unittest.TestCase):
         value.update(overrides)
         (directory / "gadget-sdk.json").write_text(json.dumps(value))
 
+    @unittest.skipUnless(os.name == "nt", "Windows process creation time")
+    def test_snapshot_exports_identity_of_selected_owner(self):
+        directory = self.session(pid=42)
+        (directory / "inuse.43.lock").write_text("43")
+        identities = {42: "134225123456789012", 43: "134225123456789013"}
+        with patch.object(probe, "process_token", side_effect=identities.__getitem__):
+            row = self.scanner.snapshot()["sessions"][0]
+        self.assertEqual((row["pid"], row["process_start_filetime"]), (42, identities[42]))
+
     def test_sdk_pending_shell_overrides_idle_transcript_and_settles(self):
         directory = self.session()
         self.sdk_snapshot(directory, pending_shells=1)
@@ -975,6 +984,13 @@ class WindowTests(unittest.TestCase):
             output = build_window(directory, "GadgetHostTests")
             result = subprocess.run([str(output)], capture_output=True, text=True,
                                     env=isolated_environment(directory), timeout=120)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_console_owner_requires_exact_process_identity(self):
+        with temporary_directory() as directory:
+            output = build_window(directory, "GadgetUiTests")
+            result = subprocess.run([str(output), "--test-console-owner"], capture_output=True,
+                                    text=True, env=isolated_environment(directory), timeout=30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_rows_topmost_selection_and_close(self):

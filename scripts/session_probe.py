@@ -226,6 +226,8 @@ class Scanner:
             status_owners.add((str(directory), session_id, owner[0]))
             row = {"id": session_id, "pid": owner[0], "title": session_id[:8],
                    "cwd": "", "status": "Loading", "activity_revision": None, "latest_activity": ""}
+            if os.name == "nt":
+                row["process_start_filetime"] = owner[1]
             try:
                 reader = self.readers.get(key)
                 if reader is None:

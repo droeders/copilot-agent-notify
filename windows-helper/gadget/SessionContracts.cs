@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Web.Script.Serialization;
@@ -48,6 +49,7 @@ namespace CopilotSessions
         public string activity_revision { get; set; }
         public string latest_activity { get; set; }
         public int pid { get; set; }
+        public string process_start_filetime { get; set; }
         [ScriptIgnore]
         public SessionStatus State { get { return state; } set { SessionStatuses.Format(value); state = value; } }
         public SessionData Clone() { return (SessionData)MemberwiseClone(); }
@@ -133,8 +135,13 @@ namespace CopilotSessions
                 var session = new SessionData { id = Text(row, "id", false), pid = (int)pid,
                     title = Text(row, "title", false), cwd = Text(row, "cwd", false),
                     status = Text(row, "status", false), activity_revision = revision,
+                    process_start_filetime = row.ContainsKey("process_start_filetime") ? Text(row, "process_start_filetime", true) : null,
                     latest_activity = row.ContainsKey("latest_activity") ? Text(row, "latest_activity", false) : "",
                     source = source ?? Text(row, "source", false) };
+                long created;
+                if (session.process_start_filetime != null &&
+                    (!Int64.TryParse(session.process_start_filetime, NumberStyles.None, CultureInfo.InvariantCulture, out created) || created <= 0))
+                    throw new ArgumentException("Expected a positive decimal process_start_filetime.");
                 if (session.latest_activity.Length > 240)
                     throw new ArgumentException("Latest activity exceeds 240 characters.");
                 if (String.IsNullOrEmpty(session.id) || String.IsNullOrEmpty(session.source))

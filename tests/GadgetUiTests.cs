@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.ComponentModel;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -161,6 +162,10 @@ public static class GadgetUiTests
     private static extern IntPtr DefWindowProc(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")]
     private static extern bool DestroyWindow(IntPtr window);
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetAncestor(IntPtr window, int flags);
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetConsoleWindow();
 
     private sealed class BackdropNative : IBackdropNative
     {
@@ -1902,18 +1907,24 @@ public static class GadgetUiTests
             });
             tabs.RootVisual = items;
             Pump();
-            Check(OffThread(() => TerminalJump.Jump(title, accept)) == null && activated == tabbed,
+            Check(OffThread(() => TerminalJump.Jump(title, 0, null, accept)) == null && activated == tabbed,
                   "Jump did not switch to the window with the session's background tab");
             Pump();
             Check(items.SelectedIndex == 1, "Jump did not select the session's tab");
             items.SelectedIndex = 0;
-            Check(OffThread(() => TerminalJump.Jump(title, window => false)) == TerminalJump.Refused,
+            // An identity mismatch or an older collector falls back to tab names.
+            activated = IntPtr.Zero;
+            Check(OffThread(() => TerminalJump.Jump(title, (int)GetCurrentProcessId(), "1", accept)) == null &&
+                  activated == tabbed && items.SelectedIndex == 1, "Jump did not fall back from a rejected process");
+            items.SelectedIndex = 0;
+            Check(OffThread(() => TerminalJump.Jump(title, (int)GetCurrentProcessId(), null, window => false)) == TerminalJump.Refused,
                   "A refused switch was not reported");
             activated = IntPtr.Zero;
-            Check(OffThread(() => TerminalJump.Jump(title.Substring(0, 20), accept)) == TerminalJump.NoMatch &&
+            Check(OffThread(() => TerminalJump.Jump(title.Substring(0, 20), 0, null, accept)) == TerminalJump.NoMatch &&
                   activated == IntPtr.Zero, "Jump switched for a partial tab name");
             first = CreateTerminalWindow(caption);
-            Check(OffThread(() => TerminalJump.Jump(title, accept)) == TerminalJump.NoMatch && activated == IntPtr.Zero,
+            Check(OffThread(() => TerminalJump.Jump(title, 0, null, accept)) == TerminalJump.NoMatch &&
+                  activated == IntPtr.Zero,
                   "Jump accepted a tab duplicated by a caption");
         }
         finally
@@ -1926,6 +1937,53 @@ public static class GadgetUiTests
         Check(!jump.IsEnabled, "Jump is enabled without a selection");
         app.Apply(Sample());
     }
+    // A hidden console process named copilot.exe reports its console window's root owner, which the
+    // helper must find by attaching to that console. Hidden consoles are not handed to a terminal.
+    private static void TestConsoleOwner()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "GadgetConsoleOwner-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        string executable = Path.Combine(root, "copilot.exe"), report = Path.Combine(root, "owner.txt");
+        string self = System.Reflection.Assembly.GetEntryAssembly().Location;
+        File.Copy(self, executable);
+        if (File.Exists(self + ".config")) File.Copy(self + ".config", executable + ".config");
+        System.Diagnostics.Process child = null;
+        try
+        {
+            child = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(executable,
+                "--console-window \"" + report + "\"") { WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden });
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (!File.Exists(report) && DateTime.UtcNow < deadline) System.Threading.Thread.Sleep(50);
+            Check(File.Exists(report), "The console child did not report its window");
+            long expected = Int64.Parse(File.ReadAllText(report));
+            Check(expected != 0, "The console child has no console window");
+            long created = child.StartTime.ToFileTimeUtc();
+            string identity = created.ToString(CultureInfo.InvariantCulture);
+            Check(TerminalJump.ConsoleOwner(child.Id, identity).ToInt64() == expected,
+                  "The helper did not find the console window's owner");
+            foreach (long stale in new[] { created - 1, created + 1 })
+                Check(TerminalJump.ConsoleOwner(child.Id, stale.ToString(CultureInfo.InvariantCulture)) == IntPtr.Zero,
+                      "The helper accepted a PID with a mismatched process creation time");
+            Check(TerminalJump.ConsoleOwner(child.Id, null) == IntPtr.Zero, "The helper accepted a missing identity");
+            using (var selfProcess = System.Diagnostics.Process.GetCurrentProcess())
+                Check(TerminalJump.ConsoleOwner(selfProcess.Id, selfProcess.StartTime.ToFileTimeUtc()
+                    .ToString(CultureInfo.InvariantCulture)) == IntPtr.Zero, "The helper accepted a process that is not a Copilot CLI");
+            child.Kill();
+            child.WaitForExit();
+            Check(TerminalJump.ConsoleOwner(child.Id, identity) == IntPtr.Zero, "The helper accepted an exited process");
+        }
+        finally
+        {
+            if (child != null)
+            {
+                if (!child.HasExited) { child.Kill(); child.WaitForExit(); }
+                child.Dispose();
+            }
+            Directory.Delete(root, true);
+        }
+        Console.WriteLine("Console owner helper: owner lookup, PID reuse, non-Copilot and exited processes passed.");
+    }
+
     // A native window registered under Windows Terminal's class name. UI Automation exposes child
     // content only for visible windows, so tab hosts are shown off-screen without activation.
     private static IntPtr CreateTerminalWindow(string caption, bool visible = false)
@@ -1996,6 +2054,18 @@ public static class GadgetUiTests
     [STAThread]
     public static int Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == TerminalJump.OwnerArgument) return TerminalJump.ConsoleOwnerMain(args);
+        if (args.Length == 2 && args[0] == "--console-window")
+        {
+            File.WriteAllText(args[1] + ".tmp", GetAncestor(GetConsoleWindow(), 3).ToInt64().ToString());
+            File.Move(args[1] + ".tmp", args[1]);
+            System.Threading.Thread.Sleep(System.Threading.Timeout.Infinite);
+        }
+        if (args.SequenceEqual(new[] { "--test-console-owner" }))
+        {
+            TestConsoleOwner();
+            return 0;
+        }
         var application = new Application();
         string directory = Path.Combine(Path.GetTempPath(), "GadgetUiTests-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
